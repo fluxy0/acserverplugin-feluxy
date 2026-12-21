@@ -7,6 +7,9 @@ local CMD = '/vt '
 local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
 local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
 local trackIndex = nil
+local T = 0                      -- eigene Uhr (Sekunden)
+local lastErr = nil
+ac.setMessage('Vote UI', 'geladen - Test: !vtdemo in den Chat schreiben')
 
 -- ---------- Strecken-Index (Vorschaubilder aus content/tracks) ----------
 local function norm(s)
@@ -101,22 +104,27 @@ local function parseLine(line)
   if vote and (low:find('vote ended') or low:find('voting ended') or low:find('won')
       or low:find('no votes') or low:find('cancel') or low:find('next track will be')
       or low:find('next preset')) then
-    vote.closeAt = os.clock() + 4
+    vote.closeAt = T + 4
     return
   end
 
   -- Vote-Start
-  if low:find('vote') and (low:find('track') or low:find('preset') or low:find('/vt')) then
-    if not vote or vote.closeAt then
-      vote = { choices = {}, started = os.clock(), my = nil }
-    end
+  if low:find('vote for next') or low:find('vote for the next') then
+    vote = { choices = {}, started = T, my = nil }
     collecting = 5
     if n then addChoice(n, name) end
   end
 end
 
 ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
-  if senderCarIndex ~= nil and senderCarIndex >= 0 then return false end -- nur Server-Nachrichten
+  local msg = tostring(message)
+  ac.log('[VoteUI] chat', senderCarIndex, msg)
+  if msg:find('!vtdemo', 1, true) then
+    vote = { choices = {}, started = T, demo = true }
+    for i, n in ipairs({ 'Stay on current track.', 'LD Matsuri Nagoya Shipyard', 'Flowpoint Valley', 'DCZSandStorm',
+      'kb3k__silver_spine', 'Kunitomi Circuit', 'Kalahari', 'CG SEQUOIA PARK' }) do addChoice(i - 1, n) end
+    return false
+  end
   for line in tostring(message):gmatch('[^\r\n]+') do parseLine(line) end
   return false
 end)
@@ -130,9 +138,10 @@ local C_TEXT = rgbm(1, 1, 1, 1)
 local C_DIM = rgbm(0.7, 0.7, 0.75, 1)
 
 function script.update(dt)
+  T = T + dt
   if collecting > 0 then collecting = collecting - dt end
   if vote then
-    local now = os.clock()
+    local now = T
     if (vote.closeAt and now > vote.closeAt) or now - vote.started > VOTE_SECONDS + 15 then
       vote = nil
     end
@@ -150,10 +159,10 @@ function script.drawUI()
   local wh = 70 + rows * (ch + gap) + gap
   local pos = vec2(math.floor((W - ww) / 2), math.floor(H * 0.12))
 
-  ui.transparentWindow('trackVoteUI', pos, vec2(ww, wh), function()
+  local function body()
     ui.drawRectFilled(vec2(0, 0), vec2(ww, wh), C_BG, 10)
 
-    local left = math.max(0, math.floor(VOTE_SECONDS - (os.clock() - vote.started)))
+    local left = math.max(0, math.floor(VOTE_SECONDS - (T - vote.started)))
     ui.dwriteDrawText('MAP VOTE', 24, vec2(gap + 4, 14), C_TEXT)
     ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (left .. ' s'), 18, vec2(ww - 230, 18), C_DIM)
 
@@ -172,7 +181,7 @@ function script.drawUI()
       local clicked = ui.invisibleButton('##vt' .. c.n, vec2(cw, ch))
       local hovered = ui.itemHovered()
       if clicked and not vote.closeAt then
-        ac.sendChatMessage(CMD .. c.n)
+        if not vote.demo then ac.sendChatMessage(CMD .. c.n) end
         vote.my = c.n
       end
 
@@ -192,5 +201,9 @@ function script.drawUI()
         ui.drawRect(p1, p2, C_HOVER, 8, nil, 2)
       end
     end
-  end)
+  end
+  local ok, err = pcall(ui.transparentWindow, 'trackVoteUI', pos, vec2(ww, wh), body)
+  if not ok then
+    if err ~= lastErr then lastErr = err ac.setMessage('Vote UI Fehler', tostring(err)) ac.warn(err) end
+  end
 end

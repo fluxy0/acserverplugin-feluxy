@@ -3,6 +3,7 @@
 
 local VOTE_SECONDS = 90          -- wie "Voting Duration Seconds" im Panel
 local CMD = '/vt '
+local LOGO = 'https://raw.githubusercontent.com/fluxy0/acserverplugin-feluxy/main/logo.png'
 
 local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
 local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
@@ -13,7 +14,8 @@ ac.setMessage('Vote UI', 'geladen - Test: !vtdemo in den Chat schreiben')
 
 -- ---------- Strecken-Index (Vorschaubilder aus content/tracks) ----------
 local function norm(s)
-  return (s or ''):lower():gsub('[^%w]', '')
+  local r = (s or ''):lower():gsub('[^%w]', '')
+  return r
 end
 
 local function findPreview(dir)
@@ -50,6 +52,13 @@ end
 
 local function previewFor(name)
   if not trackIndex then buildIndex() end
+  if name:lower():find('^stay') then
+    local id = norm(ac.getTrackID and ac.getTrackID() or '')
+    for _, t in ipairs(trackIndex) do
+      if id ~= '' and t.key == id then return findPreview(t.dir) end
+    end
+    return nil
+  end
   -- Kandidaten: Name vor " - 16 cars", Inhalt von Klammern
   local base = name:gsub('%s+%-%s+%d+%s+cars?.*$', '')
   local cands = { norm(base) }
@@ -160,6 +169,32 @@ end
 
 local drawLogged = false
 local wasDown = false
+local mouse, click = vec2(), false
+local function inside(a, b) return mouse.x >= a.x and mouse.x <= b.x and mouse.y >= a.y and mouse.y <= b.y end
+
+local function timeLeft()
+  return math.max(0, math.floor(VOTE_SECONDS - (T - vote.started)))
+end
+
+local function choiceName(n)
+  for _, c in ipairs(vote.choices) do if c.n == n then return c.name end end
+  return tostring(n)
+end
+
+-- kleines Fenster, wenn die Liste geschlossen wurde
+local function drawMini()
+  local W = ac.getSim().windowWidth
+  local text = 'MAP VOTE  ' .. timeLeft() .. ' s   -   ' ..
+    (vote.my and ('Deine Wahl: ' .. vote.my .. '  ' .. choiceName(vote.my)) or 'noch nicht gevotet') .. '   -   Klick zum Oeffnen'
+  local w = math.min(W - 40, 40 + #text * 8)
+  local p1 = vec2(math.floor((W - w) / 2), 20)
+  local p2 = p1 + vec2(w, 40)
+  local hov = inside(p1, p2)
+  ui.drawRectFilled(p1, p2, C_BG, 8)
+  ui.drawRect(p1, p2, hov and C_HOVER or rgbm(1, 1, 1, 0.25), 8, nil, hov and 2 or 1)
+  ui.dwriteDrawText(text, 15, p1 + vec2(20, 11), hov and C_HOVER or C_TEXT)
+  if click and hov then vote.hidden = false end
+end
 
 local function drawVote()
   local sim = ac.getSim()
@@ -167,30 +202,26 @@ local function drawVote()
   local cols = math.min(5, #vote.choices)
   local rows = math.ceil(#vote.choices / cols)
   local cw, ch, gap = 230, 160, 12
+  local head = 90
   local ww = cols * cw + (cols + 1) * gap
-  local wh = 70 + rows * (ch + gap) + gap
-  local o = vec2(math.floor((W - ww) / 2), math.floor(H * 0.12))
-
-  local mouse = ui.mousePos()
-  local down = ui.mouseDown(ui.MouseButton.Left)
-  local click = down and not wasDown
-  wasDown = down
-  local function inside(a, b) return mouse.x >= a.x and mouse.x <= b.x and mouse.y >= a.y and mouse.y <= b.y end
+  local wh = head + rows * (ch + gap) + gap
+  local o = vec2(math.floor((W - ww) / 2), math.floor(H * 0.10))
 
   ui.drawRectFilled(o, o + vec2(ww, wh), C_BG, 10)
-  local left = math.max(0, math.floor(VOTE_SECONDS - (T - vote.started)))
-  ui.dwriteDrawText('MAP VOTE', 24, o + vec2(gap + 4, 14), C_TEXT)
-  ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (left .. ' s'), 18, o + vec2(ww - 160, 18), C_DIM)
+  -- Logo (640x208) links oben
+  ui.drawImage(LOGO, o + vec2(gap, 8), o + vec2(gap + 230, 8 + 75))
+  ui.dwriteDrawText('MAP VOTE', 26, o + vec2(gap + 250, 28), C_TEXT)
+  ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (timeLeft() .. ' s'), 20, o + vec2(ww - 130, 32), C_DIM)
 
-  local x1, x2 = o + vec2(ww - 40, 10), o + vec2(ww - 10, 40)
+  local x1, x2 = o + vec2(ww - 42, 26), o + vec2(ww - 10, 58)
   local xh = inside(x1, x2)
-  ui.dwriteDrawText('X', 20, o + vec2(ww - 32, 14), xh and C_HOVER or C_DIM)
+  ui.dwriteDrawText('X', 22, o + vec2(ww - 33, 30), xh and C_HOVER or C_DIM)
   if click and xh then vote.hidden = true return end
 
   for i, c in ipairs(vote.choices) do
     local col = (i - 1) % cols
     local row = math.floor((i - 1) / cols)
-    local p1 = o + vec2(gap + col * (cw + gap), 60 + row * (ch + gap))
+    local p1 = o + vec2(gap + col * (cw + gap), head + row * (ch + gap))
     local p2 = p1 + vec2(cw, ch)
     local hovered = inside(p1, p2)
     if click and hovered and not vote.closeAt then
@@ -206,7 +237,7 @@ local function drawVote()
       ui.dwriteDrawText('kein Bild', 14, p1 + vec2(cw / 2 - 30, imgH / 2), C_DIM)
     end
     local label = c.n .. '  ' .. c.name
-    if #label > 30 then label = label:sub(1, 29) .. '…' end
+    if #label > 30 then label = label:sub(1, 29) .. '...' end
     ui.dwriteDrawText(label, 14, vec2(p1.x + 8, p1.y + imgH + 8), C_TEXT)
 
     if vote.my == c.n then
@@ -219,8 +250,18 @@ end
 
 function script.drawUI()
   if not drawLogged then drawLogged = true ac.log('[VoteUI] drawUI aktiv') end
-  if not vote or #vote.choices == 0 or vote.hidden then return end
-  local ok, err = pcall(drawVote)
+  if not vote or #vote.choices == 0 then return end
+  mouse = ui.mousePos()
+  local down = ui.mouseDown(ui.MouseButton.Left)
+  click = down and not wasDown
+  wasDown = down
+  local ok, err = pcall(function()
+    if vote.hidden then
+      if not vote.closeAt then drawMini() end
+    else
+      drawVote()
+    end
+  end)
   if not ok and err ~= lastErr then
     lastErr = err
     ac.warn('[VoteUI] ' .. tostring(err))

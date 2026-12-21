@@ -3,7 +3,8 @@
 
 local VOTE_SECONDS = 90          -- wie "Voting Duration Seconds" im Panel
 local CMD = '/vt '
-local LOGO = 'https://raw.githubusercontent.com/fluxy0/acserverplugin-feluxy/main/logo.png'
+local BASE = 'https://raw.githubusercontent.com/fluxy0/acserverplugin-feluxy/main/'
+local LOGO = BASE .. 'logo.png'
 
 local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
 local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
@@ -96,8 +97,14 @@ local function addChoice(n, name)
   n = tonumber(n)
   for _, c in ipairs(vote.choices) do if c.n == n then return end end
   name = name:gsub('^%s+', ''):gsub('%s+$', '')
-  local ok, img = pcall(previewFor, name)
-  if not ok then ac.warn('[VoteUI] preview: ' .. tostring(img)) img = nil end
+  -- Vorschaubild aus dem GitHub-Ordner previews/ (Dateiname = Name ohne Sonderzeichen, klein)
+  local key
+  if name:lower():find('^stay') then
+    key = norm(ac.getTrackID and ac.getTrackID() or '')
+  else
+    key = norm(name:gsub('%s+%-%s+%d+%s+cars?.*$', ''))
+  end
+  local img = key ~= '' and (BASE .. 'previews/' .. key .. '.jpg') or nil
   vote.choices[#vote.choices + 1] = { n = n, name = name, img = img }
   ac.log('[VoteUI] Karte', n, name, img or 'kein Bild')
   table.sort(vote.choices, function(a, b) return a.n < b.n end)

@@ -87,7 +87,10 @@ local function addChoice(n, name)
   n = tonumber(n)
   for _, c in ipairs(vote.choices) do if c.n == n then return end end
   name = name:gsub('^%s+', ''):gsub('%s+$', '')
-  vote.choices[#vote.choices + 1] = { n = n, name = name, img = previewFor(name) }
+  local ok, img = pcall(previewFor, name)
+  if not ok then ac.warn('[VoteUI] preview: ' .. tostring(img)) img = nil end
+  vote.choices[#vote.choices + 1] = { n = n, name = name, img = img }
+  ac.log('[VoteUI] Karte', n, name, img or 'kein Bild')
   table.sort(vote.choices, function(a, b) return a.n < b.n end)
 end
 
@@ -116,7 +119,7 @@ local function parseLine(line)
   end
 end
 
-ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
+local function onChat(message, senderCarIndex)
   local msg = tostring(message)
   ac.log('[VoteUI] chat', senderCarIndex, msg)
   if msg:find('!vtdemo', 1, true) then
@@ -127,6 +130,12 @@ ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
     return false
   end
   for line in tostring(message):gmatch('[^\r\n]+') do parseLine(line) end
+  return false
+end
+
+ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
+  local ok, err = pcall(onChat, message, senderCarIndex)
+  if not ok then ac.warn('[VoteUI] chat error: ' .. tostring(err)) end
   return false
 end)
 

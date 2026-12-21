@@ -123,6 +123,7 @@ ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
     vote = { choices = {}, started = T, demo = true }
     for i, n in ipairs({ 'Stay on current track.', 'LD Matsuri Nagoya Shipyard', 'Flowpoint Valley', 'DCZSandStorm',
       'kb3k__silver_spine', 'Kunitomi Circuit', 'Kalahari', 'CG SEQUOIA PARK' }) do addChoice(i - 1, n) end
+    ac.log('[VoteUI] demo, Karten:', #vote.choices)
     return false
   end
   for line in tostring(message):gmatch('[^\r\n]+') do parseLine(line) end
@@ -148,8 +149,10 @@ function script.update(dt)
   end
 end
 
-function script.drawUI()
-  if not vote or #vote.choices == 0 or vote.hidden then return end
+local drawLogged = false
+local wasDown = false
+
+local function drawVote()
   local sim = ac.getSim()
   local W, H = sim.windowWidth, sim.windowHeight
   local cols = math.min(5, #vote.choices)
@@ -157,53 +160,61 @@ function script.drawUI()
   local cw, ch, gap = 230, 160, 12
   local ww = cols * cw + (cols + 1) * gap
   local wh = 70 + rows * (ch + gap) + gap
-  local pos = vec2(math.floor((W - ww) / 2), math.floor(H * 0.12))
+  local o = vec2(math.floor((W - ww) / 2), math.floor(H * 0.12))
 
-  local function body()
-    ui.drawRectFilled(vec2(0, 0), vec2(ww, wh), C_BG, 10)
+  local mouse = ui.mousePos()
+  local down = ui.mouseDown(ui.MouseButton.Left)
+  local click = down and not wasDown
+  wasDown = down
+  local function inside(a, b) return mouse.x >= a.x and mouse.x <= b.x and mouse.y >= a.y and mouse.y <= b.y end
 
-    local left = math.max(0, math.floor(VOTE_SECONDS - (T - vote.started)))
-    ui.dwriteDrawText('MAP VOTE', 24, vec2(gap + 4, 14), C_TEXT)
-    ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (left .. ' s'), 18, vec2(ww - 230, 18), C_DIM)
+  ui.drawRectFilled(o, o + vec2(ww, wh), C_BG, 10)
+  local left = math.max(0, math.floor(VOTE_SECONDS - (T - vote.started)))
+  ui.dwriteDrawText('MAP VOTE', 24, o + vec2(gap + 4, 14), C_TEXT)
+  ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (left .. ' s'), 18, o + vec2(ww - 160, 18), C_DIM)
 
-    -- Schliessen
-    ui.setCursor(vec2(ww - 40, 12))
-    if ui.invisibleButton('##close', vec2(28, 28)) then vote.hidden = true end
-    ui.dwriteDrawText('X', 20, vec2(ww - 32, 14), ui.itemHovered() and C_HOVER or C_DIM)
+  local x1, x2 = o + vec2(ww - 40, 10), o + vec2(ww - 10, 40)
+  local xh = inside(x1, x2)
+  ui.dwriteDrawText('X', 20, o + vec2(ww - 32, 14), xh and C_HOVER or C_DIM)
+  if click and xh then vote.hidden = true return end
 
-    for i, c in ipairs(vote.choices) do
-      local col = (i - 1) % cols
-      local row = math.floor((i - 1) / cols)
-      local p1 = vec2(gap + col * (cw + gap), 60 + row * (ch + gap))
-      local p2 = p1 + vec2(cw, ch)
+  for i, c in ipairs(vote.choices) do
+    local col = (i - 1) % cols
+    local row = math.floor((i - 1) / cols)
+    local p1 = o + vec2(gap + col * (cw + gap), 60 + row * (ch + gap))
+    local p2 = p1 + vec2(cw, ch)
+    local hovered = inside(p1, p2)
+    if click and hovered and not vote.closeAt then
+      if not vote.demo then ac.sendChatMessage(CMD .. c.n) end
+      vote.my = c.n
+    end
 
-      ui.setCursor(p1)
-      local clicked = ui.invisibleButton('##vt' .. c.n, vec2(cw, ch))
-      local hovered = ui.itemHovered()
-      if clicked and not vote.closeAt then
-        if not vote.demo then ac.sendChatMessage(CMD .. c.n) end
-        vote.my = c.n
-      end
+    ui.drawRectFilled(p1, p2, C_CARD, 8)
+    local imgH = ch - 36
+    if c.img then
+      ui.drawImage(c.img, p1 + vec2(4, 4), vec2(p2.x - 4, p1.y + imgH))
+    else
+      ui.dwriteDrawText('kein Bild', 14, p1 + vec2(cw / 2 - 30, imgH / 2), C_DIM)
+    end
+    local label = c.n .. '  ' .. c.name
+    if #label > 30 then label = label:sub(1, 29) .. '…' end
+    ui.dwriteDrawText(label, 14, vec2(p1.x + 8, p1.y + imgH + 8), C_TEXT)
 
-      ui.drawRectFilled(p1, p2, C_CARD, 8)
-      local imgH = ch - 36
-      if c.img then
-        ui.drawImage(c.img, p1 + vec2(4, 4), vec2(p2.x - 4, p1.y + imgH))
-      else
-        ui.dwriteDrawText('kein Bild', 14, p1 + vec2(cw / 2 - 30, imgH / 2), C_DIM)
-      end
-      ui.dwriteDrawTextClipped(c.n .. '  ' .. c.name, 14, vec2(p1.x + 8, p1.y + imgH + 6), vec2(p2.x - 8, p2.y - 4),
-        ui.Alignment.Start, ui.Alignment.Center, false, C_TEXT)
-
-      if vote.my == c.n then
-        ui.drawRect(p1, p2, C_MINE, 8, nil, 3)
-      elseif hovered then
-        ui.drawRect(p1, p2, C_HOVER, 8, nil, 2)
-      end
+    if vote.my == c.n then
+      ui.drawRect(p1, p2, C_MINE, 8, nil, 3)
+    elseif hovered then
+      ui.drawRect(p1, p2, C_HOVER, 8, nil, 2)
     end
   end
-  local ok, err = pcall(ui.transparentWindow, 'trackVoteUI', pos, vec2(ww, wh), body)
-  if not ok then
-    if err ~= lastErr then lastErr = err ac.setMessage('Vote UI Fehler', tostring(err)) ac.warn(err) end
+end
+
+function script.drawUI()
+  if not drawLogged then drawLogged = true ac.log('[VoteUI] drawUI aktiv') end
+  if not vote or #vote.choices == 0 or vote.hidden then return end
+  local ok, err = pcall(drawVote)
+  if not ok and err ~= lastErr then
+    lastErr = err
+    ac.warn('[VoteUI] ' .. tostring(err))
+    ac.setMessage('Vote UI Fehler', tostring(err))
   end
 end

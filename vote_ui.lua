@@ -9,6 +9,7 @@ local LOGO = BASE .. 'logo.png'
 local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
 local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
 local trackIndex = nil
+local startVote
 local T = 0                      -- eigene Uhr (Sekunden)
 local lastErr = nil
 ac.setMessage('Vote UI', 'geladen - Test: !vtdemo in den Chat schreiben')
@@ -135,10 +136,21 @@ local function parseLine(line)
   end
 end
 
+local START_CMD = '/presetstartvote'
+local lastStart = -100
+startVote = function()
+  if vote and not vote.closeAt and not vote.demo then vote.hidden = false return end
+  if T - lastStart < 10 then return end
+  lastStart = T
+  ac.sendChatMessage(START_CMD)
+end
+
 local function onChat(message, senderCarIndex)
   local msg = tostring(message)
   ac.log('[VoteUI] chat', senderCarIndex, msg)
-  if msg:find('!vtdemo', 1, true) then
+  local mine = senderCarIndex == 0
+  if mine and msg:lower():match('^%s*!vote%s*$') then startVote() return false end
+  if mine and msg:find('!vtdemo', 1, true) then
     vote = { choices = {}, started = T, demo = true }
     for i, n in ipairs({ 'Stay on current track.', 'LD Matsuri Nagoya Shipyard', 'Flowpoint Valley', 'DCZSandStorm',
       'kb3k__silver_spine', 'Kunitomi Circuit', 'Kalahari', 'CG SEQUOIA PARK' }) do addChoice(i - 1, n) end
@@ -255,13 +267,56 @@ local function drawVote()
   end
 end
 
+-- verschiebbarer Button "VOTE STARTEN" (Position wird gespeichert)
+local store = nil
+pcall(function() store = ac.storage({ bx = -1, by = -1 }) end)
+local btn = { pos = nil, drag = false, grab = vec2(), downAt = nil }
+local BW, BH = 120, 34
+
+local function drawButton()
+  local sim = ac.getSim()
+  if not btn.pos then
+    if store and store.bx >= 0 then btn.pos = vec2(store.bx, store.by)
+    else btn.pos = vec2(8, math.floor(sim.windowHeight * 0.58)) end
+  end
+  local p1, p2 = btn.pos, btn.pos + vec2(BW, BH)
+  local hov = inside(p1, p2)
+  local down = ui.mouseDown(ui.MouseButton.Left)
+
+  if click and hov then btn.downAt = vec2(mouse.x, mouse.y) btn.grab = mouse - btn.pos end
+  if btn.downAt and down then
+    if not btn.drag and (mouse - btn.downAt):length() > 4 then btn.drag = true end
+    if btn.drag then
+      btn.pos = vec2(math.max(0, math.min(sim.windowWidth - BW, mouse.x - btn.grab.x)),
+                     math.max(0, math.min(sim.windowHeight - BH, mouse.y - btn.grab.y)))
+    end
+  elseif btn.downAt and not down then
+    if btn.drag then
+      if store then store.bx, store.by = btn.pos.x, btn.pos.y end
+    elseif hov then
+      startVote()
+    end
+    btn.downAt, btn.drag = nil, false
+  end
+
+  p1, p2 = btn.pos, btn.pos + vec2(BW, BH)
+  local open = vote and not vote.closeAt and not vote.demo
+  ui.drawRectFilled(p1, p2, C_BG, 8)
+  ui.drawRect(p1, p2, (hov or btn.drag) and C_HOVER or rgbm(1, 1, 1, 0.3), 8, nil, (hov or btn.drag) and 2 or 1)
+  ui.dwriteDrawText(open and 'VOTE OFFEN' or 'VOTE STARTEN', 14, p1 + vec2(open and 22 or 13, 9),
+    (hov or btn.drag) and C_HOVER or C_TEXT)
+end
+
 function script.drawUI()
   if not drawLogged then drawLogged = true ac.log('[VoteUI] drawUI aktiv') end
-  if not vote or #vote.choices == 0 then return end
   mouse = ui.mousePos()
   local down = ui.mouseDown(ui.MouseButton.Left)
   click = down and not wasDown
   wasDown = down
+  local okB, errB = pcall(drawButton)
+  if not okB and errB ~= lastErr then lastErr = errB ac.warn('[VoteUI] button: ' .. tostring(errB)) end
+  if btn.drag then click = false end
+  if not vote or #vote.choices == 0 then return end
   local ok, err = pcall(function()
     if vote.hidden then
       if not vote.closeAt then drawMini() end

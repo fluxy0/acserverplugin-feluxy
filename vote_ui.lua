@@ -270,6 +270,7 @@ local function drawVote()
     if click and hovered and not vote.closeAt then
       if not vote.demo then ac.sendChatMessage(CMD .. c.n) end
       vote.my = c.n
+      vote.hidden = true   -- nach der Wahl automatisch verkleinern
     end
 
     ui.drawRectFilled(p1, p2, C_CARD, 8)

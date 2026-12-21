@@ -9,6 +9,7 @@ local LOGO = BASE .. 'logo.png'
 local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
 local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
 local trackIndex = nil
+local prevVote = nil
 local startVote
 local T = 0                      -- eigene Uhr (Sekunden)
 local lastErr = nil
@@ -120,11 +121,22 @@ local function parseLine(line)
   end
   if n and vote then addChoice(n, name) collecting = 5 return end
 
+  if low:find('already ongoing') then
+    local v = vote or prevVote
+    if v and not v.demo and #v.choices > 0 then
+      vote = v
+      vote.hidden = false
+      vote.closeAt = nil
+      if T - vote.started > VOTE_SECONDS then vote.started = T - VOTE_SECONDS + 30 end
+    end
+    return
+  end
+
   -- Vote-Ende
   if vote and (low:find('vote ended') or low:find('voting ended') or low:find('won')
       or low:find('no votes') or low:find('cancel') or low:find('next track will be')
       or low:find('next preset')) then
-    vote.closeAt = T + 4
+    vote.closeAt = low:find('cancel') and T or T + 4
     return
   end
 
@@ -137,7 +149,18 @@ local function parseLine(line)
 end
 
 local START_CMD = '/presetstartvote'
+local REQUEST_MSG = 'VOTE REQUEST: please start a map vote (admins: /presetstartvote)'
 local lastStart = -100
+local lastRequest = -100
+local function requestVote()
+  if vote and not vote.closeAt and not vote.demo then vote.hidden = false return end
+  if T - lastRequest < 60 then
+    ac.setMessage('Vote Request', 'Bitte ' .. math.ceil(60 - (T - lastRequest)) .. ' s warten')
+    return
+  end
+  lastRequest = T
+  ac.sendChatMessage(REQUEST_MSG)
+end
 startVote = function()
   if vote and not vote.closeAt and not vote.demo then vote.hidden = false return end
   if T - lastStart < 10 then return end
@@ -181,6 +204,7 @@ function script.update(dt)
   if vote then
     local now = T
     if (vote.closeAt and now > vote.closeAt) or now - vote.started > VOTE_SECONDS + 15 then
+      prevVote = vote
       vote = nil
     end
   end
@@ -271,7 +295,7 @@ end
 local store = nil
 pcall(function() store = ac.storage({ bx = -1, by = -1 }) end)
 local btn = { pos = nil, drag = false, grab = vec2(), downAt = nil }
-local BW, BH = 120, 34
+local BW, BH = 104, 24
 
 local function drawButton()
   local sim = ac.getSim()
@@ -294,16 +318,16 @@ local function drawButton()
     if btn.drag then
       if store then store.bx, store.by = btn.pos.x, btn.pos.y end
     elseif hov then
-      startVote()
+      requestVote()
     end
     btn.downAt, btn.drag = nil, false
   end
 
   p1, p2 = btn.pos, btn.pos + vec2(BW, BH)
   local open = vote and not vote.closeAt and not vote.demo
-  ui.drawRectFilled(p1, p2, C_BG, 8)
+  ui.drawRectFilled(p1, p2, C_BG, 6)
   ui.drawRect(p1, p2, (hov or btn.drag) and C_HOVER or rgbm(1, 1, 1, 0.3), 8, nil, (hov or btn.drag) and 2 or 1)
-  ui.dwriteDrawText(open and 'VOTE OFFEN' or 'VOTE STARTEN', 14, p1 + vec2(open and 22 or 13, 9),
+  ui.dwriteDrawText(open and 'OPEN VOTE' or 'VOTE REQUEST', 12, p1 + vec2(open and 20 or 11, 5),
     (hov or btn.drag) and C_HOVER or C_TEXT)
 end
 

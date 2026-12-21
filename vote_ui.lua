@@ -1,0 +1,196 @@
+-- Track Vote UI fuer AssettoServer VotingPresetPlugin (CSP Online-Skript)
+-- Oeffnet beim Map-Vote ein Pop-up mit Vorschaubildern; ein Klick schickt "/vt <nummer>".
+
+local VOTE_SECONDS = 90          -- wie "Voting Duration Seconds" im Panel
+local CMD = '/vt '
+
+local vote = nil                 -- { choices = { {n=, name=, img=} }, started=, my= }
+local collecting = 0             -- Sekunden, in denen nach dem Header noch Auswahl-Zeilen kommen duerfen
+local trackIndex = nil
+
+-- ---------- Strecken-Index (Vorschaubilder aus content/tracks) ----------
+local function norm(s)
+  return (s or ''):lower():gsub('[^%w]', '')
+end
+
+local function findPreview(dir)
+  if io.fileExists(dir .. '/ui/preview.png') then return dir .. '/ui/preview.png' end
+  local subs = io.scanDir(dir .. '/ui', '*') or {}
+  for _, s in ipairs(subs) do
+    local p = dir .. '/ui/' .. s .. '/preview.png'
+    if io.fileExists(p) then return p end
+  end
+  return nil
+end
+
+local function readUiName(dir)
+  local f = dir .. '/ui/ui_track.json'
+  if not io.fileExists(f) then
+    local subs = io.scanDir(dir .. '/ui', '*') or {}
+    for _, s in ipairs(subs) do
+      local p = dir .. '/ui/' .. s .. '/ui_track.json'
+      if io.fileExists(p) then f = p break end
+    end
+  end
+  local data = io.fileExists(f) and io.load(f) or nil
+  return data and data:match('"name"%s*:%s*"(.-)"') or nil
+end
+
+local function buildIndex()
+  trackIndex = {}
+  local root = ac.getFolder(ac.FolderID.ContentTracks)
+  for _, folder in ipairs(io.scanDir(root, '*') or {}) do
+    local dir = root .. '/' .. folder
+    trackIndex[#trackIndex + 1] = { key = norm(folder), uiKey = nil, dir = dir }
+  end
+end
+
+local function previewFor(name)
+  if not trackIndex then buildIndex() end
+  -- Kandidaten: Name vor " - 16 cars", Inhalt von Klammern
+  local base = name:gsub('%s+%-%s+%d+%s+cars?.*$', '')
+  local cands = { norm(base) }
+  for inner in base:gmatch('%((.-)%)') do cands[#cands + 1] = norm(inner) end
+  cands[#cands + 1] = norm(base:gsub('%b()', ''))
+  -- 1) Ordnername exakt
+  for _, c in ipairs(cands) do
+    for _, t in ipairs(trackIndex) do
+      if c ~= '' and t.key == c then return findPreview(t.dir) end
+    end
+  end
+  -- 2) Anzeigename aus ui_track.json (wird erst hier gelesen und gemerkt)
+  for _, t in ipairs(trackIndex) do
+    if t.uiKey == nil then t.uiKey = norm(readUiName(t.dir) or '') end
+    for _, c in ipairs(cands) do
+      if c ~= '' and t.uiKey == c then return findPreview(t.dir) end
+    end
+  end
+  -- 3) enthaelt
+  for _, c in ipairs(cands) do
+    if #c >= 5 then
+      for _, t in ipairs(trackIndex) do
+        if t.key:find(c, 1, true) or c:find(t.key, 1, true) and #t.key >= 5 then
+          return findPreview(t.dir)
+        end
+      end
+    end
+  end
+  return nil
+end
+
+-- ---------- Chat auswerten ----------
+local function addChoice(n, name)
+  if not vote then return end
+  n = tonumber(n)
+  for _, c in ipairs(vote.choices) do if c.n == n then return end end
+  name = name:gsub('^%s+', ''):gsub('%s+$', '')
+  vote.choices[#vote.choices + 1] = { n = n, name = name, img = previewFor(name) }
+  table.sort(vote.choices, function(a, b) return a.n < b.n end)
+end
+
+local function parseLine(line)
+  local low = line:lower()
+  -- Auswahl-Zeile, z.B. " /vt 3 - Kalahari" oder "3 - Kalahari"
+  local n, name = line:match('/vt%s+(%d+)%s*[%-:%.%)]%s*(.+)$')
+  if not n and collecting > 0 then
+    n, name = line:match('^%s*(%d+)%s*[%-:%.%)]%s+(.+)$')
+  end
+  if n and vote then addChoice(n, name) collecting = 5 return end
+
+  -- Vote-Ende
+  if vote and (low:find('vote ended') or low:find('voting ended') or low:find('won')
+      or low:find('no votes') or low:find('cancel') or low:find('next track will be')
+      or low:find('next preset')) then
+    vote.closeAt = os.clock() + 4
+    return
+  end
+
+  -- Vote-Start
+  if low:find('vote') and (low:find('track') or low:find('preset') or low:find('/vt')) then
+    if not vote or vote.closeAt then
+      vote = { choices = {}, started = os.clock(), my = nil }
+    end
+    collecting = 5
+    if n then addChoice(n, name) end
+  end
+end
+
+ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
+  if senderCarIndex ~= nil and senderCarIndex >= 0 then return false end -- nur Server-Nachrichten
+  for line in tostring(message):gmatch('[^\r\n]+') do parseLine(line) end
+  return false
+end)
+
+-- ---------- Zeichnen ----------
+local C_BG = rgbm(0.05, 0.05, 0.07, 0.92)
+local C_CARD = rgbm(0.14, 0.14, 0.17, 1)
+local C_HOVER = rgbm(1, 0.4, 0.75, 1)
+local C_MINE = rgbm(0.3, 1, 0.6, 1)
+local C_TEXT = rgbm(1, 1, 1, 1)
+local C_DIM = rgbm(0.7, 0.7, 0.75, 1)
+
+function script.update(dt)
+  if collecting > 0 then collecting = collecting - dt end
+  if vote then
+    local now = os.clock()
+    if (vote.closeAt and now > vote.closeAt) or now - vote.started > VOTE_SECONDS + 15 then
+      vote = nil
+    end
+  end
+end
+
+function script.drawUI()
+  if not vote or #vote.choices == 0 or vote.hidden then return end
+  local sim = ac.getSim()
+  local W, H = sim.windowWidth, sim.windowHeight
+  local cols = math.min(5, #vote.choices)
+  local rows = math.ceil(#vote.choices / cols)
+  local cw, ch, gap = 230, 160, 12
+  local ww = cols * cw + (cols + 1) * gap
+  local wh = 70 + rows * (ch + gap) + gap
+  local pos = vec2(math.floor((W - ww) / 2), math.floor(H * 0.12))
+
+  ui.transparentWindow('trackVoteUI', pos, vec2(ww, wh), function()
+    ui.drawRectFilled(vec2(0, 0), vec2(ww, wh), C_BG, 10)
+
+    local left = math.max(0, math.floor(VOTE_SECONDS - (os.clock() - vote.started)))
+    ui.dwriteDrawText('MAP VOTE', 24, vec2(gap + 4, 14), C_TEXT)
+    ui.dwriteDrawText(vote.closeAt and 'Vote beendet' or (left .. ' s'), 18, vec2(ww - 230, 18), C_DIM)
+
+    -- Schliessen
+    ui.setCursor(vec2(ww - 40, 12))
+    if ui.invisibleButton('##close', vec2(28, 28)) then vote.hidden = true end
+    ui.dwriteDrawText('X', 20, vec2(ww - 32, 14), ui.itemHovered() and C_HOVER or C_DIM)
+
+    for i, c in ipairs(vote.choices) do
+      local col = (i - 1) % cols
+      local row = math.floor((i - 1) / cols)
+      local p1 = vec2(gap + col * (cw + gap), 60 + row * (ch + gap))
+      local p2 = p1 + vec2(cw, ch)
+
+      ui.setCursor(p1)
+      local clicked = ui.invisibleButton('##vt' .. c.n, vec2(cw, ch))
+      local hovered = ui.itemHovered()
+      if clicked and not vote.closeAt then
+        ac.sendChatMessage(CMD .. c.n)
+        vote.my = c.n
+      end
+
+      ui.drawRectFilled(p1, p2, C_CARD, 8)
+      local imgH = ch - 36
+      if c.img then
+        ui.drawImage(c.img, p1 + vec2(4, 4), vec2(p2.x - 4, p1.y + imgH))
+      else
+        ui.dwriteDrawText('kein Bild', 14, p1 + vec2(cw / 2 - 30, imgH / 2), C_DIM)
+      end
+      ui.dwriteDrawTextClipped(c.n .. '  ' .. c.name, 14, vec2(p1.x + 8, p1.y + imgH + 6), vec2(p2.x - 8, p2.y - 4),
+        ui.Alignment.Start, ui.Alignment.Center, false, C_TEXT)
+
+      if vote.my == c.n then
+        ui.drawRect(p1, p2, C_MINE, 8, nil, 3)
+      elseif hovered then
+        ui.drawRect(p1, p2, C_HOVER, 8, nil, 2)
+      end
+    end
+  end)
+end

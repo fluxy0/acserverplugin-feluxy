@@ -53,6 +53,7 @@ end
 
 -- ---------- Admin: Presetliste ----------
 local presets = {}               -- { {n=, name=} }
+local announce = nil             -- { name=, at= } fuer alle Spieler sichtbar
 local pendingSwitch = nil        -- { n=, name=, at= }
 local SWITCH_DELAY = 15
 local presetWait = 0             -- Sekunden, in denen Antworten auf /presetlist gesammelt werden
@@ -78,8 +79,9 @@ local function parseLine(line)
 
   -- Antwort auf /presetlist (nur Admin, kurz nach dem Abfragen)
   if presetWait > 0 then
-    local pn, pname = line:match('^%s*%[?(%d+)%]?%s*[%-:%.%)]%s*(.+)$')
-    if pn then
+    ac.log('[VoteUI] presetlist: ' .. line)
+    local pn, pname = line:match('^%s*/?%a*%s*%[?(%d+)%]?%s*[%-:%.%)]%s*(.+)$')
+    if pn and not pname:lower():find('^stay') then
       presets[#presets + 1] = { n = tonumber(pn), name = pname:gsub('%s+$', '') }
       return true
     end
@@ -152,6 +154,9 @@ local function onChat(message, senderCarIndex)
       'kb3k__silver_spine', 'Kunitomi Circuit', 'Kalahari', 'CG SEQUOIA PARK' }) do addChoice(i - 1, n) end
     return false
   end
+  local an, secs = msg:match('^MAP CHANGE: switching to (.+) in (%d+) seconds!')
+  if an then announce = { name = an, at = T + tonumber(secs) } return false end
+  if msg:find('^MAP CHANGE cancelled') then announce = nil return false end
   if senderCarIndex ~= nil and senderCarIndex >= 0 then return false end   -- nur Server-Nachrichten auswerten
   local hide = false
   for line in msg:gmatch('[^\r\n]+') do
@@ -170,6 +175,7 @@ function script.update(dt)
   T = T + dt
   if collecting > 0 then collecting = collecting - dt end
   if presetWait > 0 then presetWait = presetWait - dt end
+  if announce and T > announce.at + 30 then announce = nil end
   if pendingSwitch and T >= pendingSwitch.at then
     ac.sendChatMessage('/presetset ' .. pendingSwitch.n)
     pendingSwitch = nil
@@ -295,67 +301,139 @@ local function drawPlayerList(o, w, onPick, keyPrefix, color)
   return y
 end
 
+local DISCORD = 'https://discord.gg/KEJ57qJq4'
+local mapPicker = false
+
+local function closeX(o, w)
+  local p1, p2 = o + vec2(w - 26, 6), o + vec2(w - 6, 26)
+  local h = inside(p1, p2)
+  ui.dwriteDrawText('X', 14, o + vec2(w - 20, 7), h and C_HOVER or C_DIM)
+  if click and h then click = false return true end
+  return false
+end
+
+local function openDiscord()
+  local ok = pcall(function() os.openURL(DISCORD) end)
+  if not ok then ac.setMessage('Discord', DISCORD) end
+end
+
+local function startSwitch(p)
+  pendingSwitch = { n = p.n, name = p.name, at = T + SWITCH_DELAY }
+  ac.sendChatMessage('MAP CHANGE: switching to ' .. p.name .. ' in ' .. SWITCH_DELAY .. ' seconds!')
+end
+
+local function cancelSwitch()
+  pendingSwitch = nil
+  ac.sendChatMessage('MAP CHANGE cancelled.')
+end
+
 local function drawUserPanel(anchor)
   local w = 240
   local list = players()
-  local h = 110 + math.max(1, #list) * 28
+  local h = 175 + math.max(1, #list) * 28
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_LINE, 8)
-  ui.dwriteDrawText('VOTE / KICK REQUEST', 14, o + vec2(10, 8), C_TEXT)
-  if button(o + vec2(10, 32), vec2(w - 20, 26), 'Map-Vote anfragen', C_TEXT, 13) then requestVote() end
-  ui.dwriteDrawText('Kick anfragen (Spieler anklicken):', 12, o + vec2(10, 70), C_DIM)
-  drawPlayerList(o + vec2(10, 90), w - 20, requestKick, 'kr', C_TEXT)
+  ui.dwriteDrawText('MENU', 15, o + vec2(10, 8), C_TEXT)
+  if closeX(o, w) then panel = nil return end
+
+  local y = 34
+  ui.dwriteDrawText('Map-Vote', 12, o + vec2(10, y), C_DIM)
+  if button(o + vec2(10, y + 16), vec2(w - 20, 26), 'Vote Request senden', C_TEXT, 13) then requestVote() end
+  y = y + 50
+  ui.dwriteDrawText('Discord', 12, o + vec2(10, y), C_DIM)
+  if button(o + vec2(10, y + 16), vec2(w - 20, 26), 'Discord beitreten', rgbm(0.55, 0.6, 1, 1), 13) then openDiscord() end
+  y = y + 52
+  ui.dwriteDrawText('Kick Request (2x klicken):', 12, o + vec2(10, y), C_DIM)
+  drawPlayerList(o + vec2(10, y + 18), w - 20, requestKick, 'kr', C_TEXT)
 end
 
 local function drawAdminPanel(anchor)
   local w = 300
   local list = players()
-  local nP = math.max(1, #presets)
-  local h = 150 + nP * 28 + math.max(1, #list) * 28 + (pendingSwitch and 30 or 0)
+  local h = 150 + math.max(1, #list) * 28 + (pendingSwitch and 30 or 0)
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_ADMIN, 8)
   ui.dwriteDrawText('ADMIN PANEL', 15, o + vec2(10, 8), C_ADMIN)
+  if closeX(o, w) then panel = nil return end
 
   local y = 34
   if button(o + vec2(10, y), vec2(135, 24), 'Vote starten', C_TEXT, 12) then startVote() end
   if button(o + vec2(155, y), vec2(135, 24), 'Vote beenden', C_TEXT, 12) then ac.sendChatMessage('/presetfinishvote') end
-  y = y + 34
-
+  y = y + 32
+  if button(o + vec2(10, y), vec2(w - 20, 26), 'Map wechseln...', C_ADMIN, 13) then
+    mapPicker = true
+    if #presets == 0 then refreshPresets() end
+  end
+  y = y + 32
   if pendingSwitch then
     local left = math.max(0, math.ceil(pendingSwitch.at - T))
-    if button(o + vec2(10, y), vec2(w - 20, 24), 'Wechsel in ' .. left .. ' s - abbrechen', C_WARN, 12) then
-      ac.sendChatMessage('MAP CHANGE cancelled.')
-      pendingSwitch = nil
-    end
+    if button(o + vec2(10, y), vec2(w - 20, 24), 'CANCEL Wechsel (' .. left .. ' s)', C_WARN, 12) then cancelSwitch() end
     y = y + 30
   end
-  ui.dwriteDrawText('Map wechseln (2x klicken):', 12, o + vec2(10, y), C_DIM)
-  if button(o + vec2(w - 90, y - 4), vec2(80, 20), 'Laden', C_DIM, 11) then refreshPresets() end
-  y = y + 20
-  if #presets == 0 then
-    ui.dwriteDrawText(presetWait > 0 and 'Lade Liste...' or 'Auf "Laden" klicken', 12, o + vec2(10, y + 4), C_DIM)
-    y = y + 28
-  else
-    for _, p in ipairs(presets) do
-      local key = 'map' .. p.n
-      local label = (isPending(key) and 'Nochmal klicken: ' or '') .. p.n .. '  ' .. p.name
-      if #label > 40 then label = label:sub(1, 39) .. '...' end
-      if button(o + vec2(10, y), vec2(w - 20, 24), label, isPending(key) and C_WARN or C_TEXT, 12) then
-        if confirmed(key) then
-          pendingSwitch = { n = p.n, name = p.name, at = T + SWITCH_DELAY }
-          ac.sendChatMessage('MAP CHANGE: switching to ' .. p.name .. ' in ' .. SWITCH_DELAY .. ' seconds!')
-        end
-      end
-      y = y + 28
-    end
-  end
-
-  y = y + 6
+  y = y + 4
   ui.dwriteDrawText('Spieler kicken (2x klicken):', 12, o + vec2(10, y), C_DIM)
-  y = y + 20
-  drawPlayerList(o + vec2(10, y), w - 20, function(p) ac.sendChatMessage('/kick ' .. p.kickArg) end, 'ak', C_WARN)
+  drawPlayerList(o + vec2(10, y + 20), w - 20, function(p) ac.sendChatMessage('/kick ' .. p.kickArg) end, 'ak', C_WARN)
+end
+
+-- Admin: Map-Auswahl mit Vorschaubildern (wie beim Vote)
+local function drawMapPicker()
+  local sim = ac.getSim()
+  local W, H = sim.windowWidth, sim.windowHeight
+  local n = math.max(1, #presets)
+  local cols = math.min(5, n)
+  local rows = math.ceil(n / cols)
+  local cw, ch, gap, head = 230, 160, 12, 90
+  local ww = math.max(cols * cw + (cols + 1) * gap, 600)
+  local wh = head + rows * (ch + gap) + gap + (pendingSwitch and 40 or 0)
+  local o = vec2(math.floor((W - ww) / 2), math.floor(H * 0.10))
+
+  ui.drawRectFilled(o, o + vec2(ww, wh), C_BG, 10)
+  ui.drawRect(o, o + vec2(ww, wh), C_ADMIN, 10)
+  ui.drawImage(LOGO, o + vec2(gap, 8), o + vec2(gap + 230, 83))
+  ui.dwriteDrawText('MAP WECHSELN', 26, o + vec2(gap + 250, 28), C_ADMIN)
+  if button(o + vec2(ww - 140, 28), vec2(80, 24), 'Neu laden', C_DIM, 12) then refreshPresets() end
+  local xh = inside(o + vec2(ww - 42, 26), o + vec2(ww - 10, 58))
+  ui.dwriteDrawText('X', 22, o + vec2(ww - 33, 30), xh and C_HOVER or C_DIM)
+  if click and xh then mapPicker = false click = false return end
+
+  if #presets == 0 then
+    ui.dwriteDrawText(presetWait > 0 and 'Lade Map-Liste...' or 'Keine Liste erhalten - "Neu laden" klicken', 16,
+      o + vec2(gap + 10, head + 20), C_DIM)
+  end
+  for i, p in ipairs(presets) do
+    local p1 = o + vec2(gap + ((i - 1) % cols) * (cw + gap), head + math.floor((i - 1) / cols) * (ch + gap))
+    local p2 = p1 + vec2(cw, ch)
+    local hovered = inside(p1, p2)
+    if click and hovered and not pendingSwitch then startSwitch(p) click = false end
+    ui.drawRectFilled(p1, p2, C_CARD, 8)
+    local imgH = ch - 36
+    local img = previewUrl(p.name)
+    if img then ui.drawImage(img, p1 + vec2(4, 4), vec2(p2.x - 4, p1.y + imgH)) end
+    local label = p.n .. '  ' .. p.name
+    if #label > 30 then label = label:sub(1, 29) .. '...' end
+    ui.dwriteDrawText(label, 14, vec2(p1.x + 8, p1.y + imgH + 8), C_TEXT)
+    if pendingSwitch and pendingSwitch.n == p.n then ui.drawRect(p1, p2, C_ADMIN, 8, nil, 3)
+    elseif hovered and not pendingSwitch then ui.drawRect(p1, p2, C_HOVER, 8, nil, 2) end
+  end
+  if pendingSwitch then
+    local left = math.max(0, math.ceil(pendingSwitch.at - T))
+    if button(o + vec2(gap, wh - 40), vec2(ww - 2 * gap, 30),
+      'Wechsel zu ' .. pendingSwitch.name .. ' in ' .. left .. ' s   -   CANCEL', C_WARN, 14) then cancelSwitch() end
+  end
+end
+
+-- Leiste fuer alle: angekuendigter Map-Wechsel
+local function drawAnnounce()
+  local W = ac.getSim().windowWidth
+  local left = math.max(0, math.ceil(announce.at - T))
+  local text = 'MAP CHANGE  ->  ' .. announce.name .. '   in ' .. left .. ' s'
+  local w = 60 + #text * 8
+  local p1 = vec2(math.floor((W - w) / 2), 66)
+  ui.drawRectFilled(p1, p1 + vec2(w, 36), C_BG, 8)
+  ui.drawRect(p1, p1 + vec2(w, 36), C_ADMIN, 8, nil, 2)
+  ui.dwriteDrawText(text, 15, p1 + vec2(30, 9), C_ADMIN)
 end
 
 -- ---------- verschiebbare Buttons ----------
@@ -406,7 +484,7 @@ local function drawButtons()
   local active = btn.drag or hovMain or panel == 'user'
   ui.drawRectFilled(mainP1, mainP1 + vec2(BW, BH), C_BG, 6)
   ui.drawRect(mainP1, mainP1 + vec2(BW, BH), active and C_HOVER or C_LINE, 6, nil, active and 2 or 1)
-  ui.dwriteDrawText('VOTE REQUEST', 12, mainP1 + vec2(11, 5), active and C_HOVER or C_TEXT)
+  ui.dwriteDrawText('MENU', 12, mainP1 + vec2(34, 5), active and C_HOVER or C_TEXT)
 
   if isAdmin then
     local a = btn.drag or hovAdmin or panel == 'admin'
@@ -428,7 +506,9 @@ function script.drawUI()
 
   local ok, err = pcall(function()
     drawButtons()
-    if voteOpen() then
+    if announce and announce.at - T > -3 then drawAnnounce() end
+    if mapPicker and isAdmin then drawMapPicker() end
+    if voteOpen() and not mapPicker then
       if vote.hidden then drawMini() else drawVote() end
     end
   end)

@@ -312,9 +312,22 @@ local function closeX(o, w)
   return false
 end
 
+local discordCopiedAt = -100
 local function openDiscord()
-  local ok = pcall(function() os.openURL(DISCORD) end)
-  if not ok then ac.setMessage('Discord', DISCORD) end
+  -- Link immer in die Zwischenablage (funktioniert auch, wenn Online-Skripte keine Webseiten oeffnen duerfen)
+  local copied = pcall(function() ui.setClipboardText(DISCORD) end)
+  local opened = false
+  for _, f in ipairs({
+    function() os.openURL(DISCORD) end,
+    function() os.openURL(DISCORD, false) end,
+    function() ac.openURL(DISCORD) end,
+  }) do
+    local ok, err = pcall(f)
+    if ok then opened = true break else ac.warn('[VoteUI] openURL: ' .. tostring(err)) end
+  end
+  discordCopiedAt = T
+  ac.setMessage('Discord', (copied and 'Link kopiert - mit Strg+V im Browser einfuegen: ' or '') .. DISCORD)
+  ac.log('[VoteUI] discord copied=' .. tostring(copied) .. ' opened=' .. tostring(opened))
 end
 
 local function startSwitch(p)
@@ -330,7 +343,7 @@ end
 local function drawUserPanel(anchor)
   local w = 240
   local list = players()
-  local h = 175 + math.max(1, #list) * 28
+  local h = 190 + math.max(1, #list) * 28
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_LINE, 8)
@@ -342,8 +355,10 @@ local function drawUserPanel(anchor)
   if button(o + vec2(10, y + 16), vec2(w - 20, 26), 'Vote Request senden', C_TEXT, 13) then requestVote() end
   y = y + 50
   ui.dwriteDrawText('Discord', 12, o + vec2(10, y), C_DIM)
-  if button(o + vec2(10, y + 16), vec2(w - 20, 26), 'Discord beitreten', rgbm(0.55, 0.6, 1, 1), 13) then openDiscord() end
-  y = y + 52
+  local dLabel = (T - discordCopiedAt < 5) and 'Link kopiert! (Strg+V)' or 'Discord beitreten'
+  if button(o + vec2(10, y + 16), vec2(w - 20, 26), dLabel, rgbm(0.55, 0.6, 1, 1), 13) then openDiscord() end
+  ui.dwriteDrawText('discord.gg/KEJ57qJq4', 11, o + vec2(12, y + 44), C_DIM)
+  y = y + 66
   ui.dwriteDrawText('Kick Request (2x klicken):', 12, o + vec2(10, y), C_DIM)
   drawPlayerList(o + vec2(10, y + 18), w - 20, requestKick, 'kr', C_TEXT)
 end

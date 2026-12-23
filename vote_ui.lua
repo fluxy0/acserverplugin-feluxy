@@ -148,17 +148,37 @@ local function requestKick(p)
   ac.sendChatMessage('KICK REQUEST: ' .. p.name .. ' - admins please check')
 end
 
+-- Vote-Zaehler ueber CSP Online-Events (unsichtbar, kein Chat)
+local function ownKey()
+  local c = ac.getCar(0)
+  return tostring(c and c.sessionID or 'me')
+end
+local tallyEvent = nil
+local okEv, errEv = pcall(function()
+  tallyEvent = ac.OnlineEvent({
+    ac.StructItem.key('enjoyVoteTally1'),
+    choice = ac.StructItem.int16(),
+  }, function(sender, data)
+    if not vote or vote.closeAt then return end
+    vote.tally = vote.tally or {}
+    vote.tally[sender and tostring(sender.sessionID) or 'srv'] = data.choice
+  end)
+end)
+if not okEv then ac.warn('[VoteUI] OnlineEvent: ' .. tostring(errEv)) end
+
+local function castTally(n)
+  if not vote then return end
+  vote.tally = vote.tally or {}
+  vote.tally[ownKey()] = n
+  if tallyEvent and not vote.demo then
+    local ok, err = pcall(function() tallyEvent({ choice = n }) end)
+    if not ok then ac.warn('[VoteUI] tally send: ' .. tostring(err)) end
+  end
+end
+
 local function onChat(message, senderCarIndex, senderSessionID)
   local msg = tostring(message)
-  -- Vote-Zaehler: jedes Skript schickt nach einem Klick "#VT <nr>" (wird bei allen ausgeblendet)
-  local tv = msg:match('^#VT (%d+)$')
-  if tv then
-    if vote and not vote.closeAt then
-      vote.tally = vote.tally or {}
-      vote.tally[tostring(senderSessionID or senderCarIndex)] = tonumber(tv)
-    end
-    return true
-  end
+  if msg:match('^#VT %d+$') then return true end   -- alte Zaehler-Nachrichten ausblenden
   local mine = senderCarIndex == 0
   if mine and msg:lower():match('^%s*!vote%s*$') then startVote() return false end
   if mine and msg:find('!vtdemo', 1, true) then
@@ -234,16 +254,22 @@ end
 
 -- Leiste oben: "Click to vote"
 local function drawMini()
-  local W = ac.getSim().windowWidth
+  local sim = ac.getSim()
+  local W = sim.windowWidth
   local text = 'MAP VOTE  ' .. timeLeft() .. ' s   -   ' ..
     (vote.my and ('Deine Wahl: ' .. choiceName(vote.my)) or 'CLICK TO VOTE')
   local w = math.min(W - 40, 40 + #text * 8)
-  local p1 = vec2(math.floor((W - w) / 2), 20)
+  local p1 = vec2(math.floor((W - w) / 2), math.floor(sim.windowHeight * 0.25))
   local p2 = p1 + vec2(w, 40)
   local hov = inside(p1, p2)
   ui.drawRectFilled(p1, p2, C_BG, 8)
+  -- Zeitbalken im Hintergrund (laeuft von voll nach leer)
+  local frac = math.max(0, math.min(1, (VOTE_SECONDS - (T - vote.started)) / VOTE_SECONDS))
+  if frac > 0 then
+    ui.drawRectFilled(p1, vec2(p1.x + math.max(16, w * frac), p2.y), rgbm(0.85, 0.1, 0.45, 0.55), 8)
+  end
   ui.drawRect(p1, p2, hov and C_HOVER or C_LINE, 8, nil, hov and 2 or 1)
-  ui.dwriteDrawText(text, 15, p1 + vec2(20, 11), hov and C_HOVER or C_TEXT)
+  ui.dwriteDrawText(text, 15, p1 + vec2(20, 11), C_TEXT)
   if click and hov then vote.hidden = false click = false end
 end
 
@@ -270,12 +296,8 @@ local function drawVote()
     local p2 = p1 + vec2(cw, ch)
     local hovered = inside(p1, p2)
     if click and hovered and not vote.closeAt then
-      if not vote.demo then
-        ac.sendChatMessage('/vt ' .. c.n)
-        ac.sendChatMessage('#VT ' .. c.n)
-      else
-        vote.tally = { me = c.n }
-      end
+      if not vote.demo then ac.sendChatMessage('/vt ' .. c.n) end
+      castTally(c.n)
       vote.my = c.n
       vote.hidden = true
     end
@@ -399,7 +421,7 @@ local function drawAdminPanel(anchor)
 
   local y = 34
   if button(o + vec2(10, y), vec2(135, 24), 'Vote starten', C_TEXT, 12) then startVote() end
-  if button(o + vec2(155, y), vec2(135, 24), 'Vote beenden', C_TEXT, 12) then ac.sendChatMessage('/presetfinishvote') end
+  if button(o + vec2(155, y), vec2(135, 24), 'Vote abbrechen', C_TEXT, 12) then ac.sendChatMessage('/presetcancelvote') end
   y = y + 32
   if button(o + vec2(10, y), vec2(w - 20, 26), 'Map wechseln...', C_ADMIN, 13) then
     mapPicker = true
@@ -469,7 +491,7 @@ local function drawAnnounce()
   local left = math.max(0, math.ceil(announce.at - T))
   local text = 'MAP CHANGE  ->  ' .. announce.name .. '   in ' .. left .. ' s'
   local w = 60 + #text * 8
-  local p1 = vec2(math.floor((W - w) / 2), 66)
+  local p1 = vec2(math.floor((W - w) / 2), math.floor(ac.getSim().windowHeight * 0.25) + 48)
   ui.drawRectFilled(p1, p1 + vec2(w, 36), C_BG, 8)
   ui.drawRect(p1, p1 + vec2(w, 36), C_ADMIN, 8, nil, 2)
   ui.dwriteDrawText(text, 15, p1 + vec2(30, 9), C_ADMIN)

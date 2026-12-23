@@ -79,12 +79,16 @@ local function parseLine(line)
 
   -- Antwort auf /presetlist (nur Admin, kurz nach dem Abfragen)
   if presetWait > 0 then
-    ac.log('[VoteUI] presetlist: ' .. line)
-    local pn, pname = line:match('^%s*/?%a*%s*%[?(%d+)%]?%s*[%-:%.%)]%s*(.+)$')
-    if pn and not pname:lower():find('^stay') then
-      presets[#presets + 1] = { n = tonumber(pn), name = pname:gsub('%s+$', '') }
+    -- Format: " /presetuse 6 - CG SEQUOIA PARK"
+    local pcmd, pn, pname = line:match('^%s*/(preset%a*)%s+(%d+)%s*[%-:%.%)]%s*(.+)$')
+    if pcmd then
+      local num = tonumber(pn)
+      for _, q in ipairs(presets) do if q.n == num then return true end end
+      presets[#presets + 1] = { n = num, name = (pname:gsub('%s+$', '')), cmd = '/' .. pcmd }
+      table.sort(presets, function(a, b) return a.n < b.n end)
       return true
     end
+    if low:find('list of all presets') then return true end
   end
 
   local n, name = line:match('/vt%s+(%d+)%s*[%-:%.%)]%s*(.+)$')
@@ -144,8 +148,17 @@ local function requestKick(p)
   ac.sendChatMessage('KICK REQUEST: ' .. p.name .. ' - admins please check')
 end
 
-local function onChat(message, senderCarIndex)
+local function onChat(message, senderCarIndex, senderSessionID)
   local msg = tostring(message)
+  -- Vote-Zaehler: jedes Skript schickt nach einem Klick "#VT <nr>" (wird bei allen ausgeblendet)
+  local tv = msg:match('^#VT (%d+)$')
+  if tv then
+    if vote and not vote.closeAt then
+      vote.tally = vote.tally or {}
+      vote.tally[tostring(senderSessionID or senderCarIndex)] = tonumber(tv)
+    end
+    return true
+  end
   local mine = senderCarIndex == 0
   if mine and msg:lower():match('^%s*!vote%s*$') then startVote() return false end
   if mine and msg:find('!vtdemo', 1, true) then
@@ -166,7 +179,7 @@ local function onChat(message, senderCarIndex)
 end
 
 ac.onChatMessage(function(message, senderCarIndex, senderSessionID)
-  local ok, res = pcall(onChat, message, senderCarIndex)
+  local ok, res = pcall(onChat, message, senderCarIndex, senderSessionID)
   if not ok then ac.warn('[VoteUI] chat error: ' .. tostring(res)) return false end
   return res == true
 end)
@@ -177,7 +190,7 @@ function script.update(dt)
   if presetWait > 0 then presetWait = presetWait - dt end
   if announce and T > announce.at + 30 then announce = nil end
   if pendingSwitch and T >= pendingSwitch.at then
-    ac.sendChatMessage('/presetset ' .. pendingSwitch.n)
+    ac.sendChatMessage((pendingSwitch.cmd or '/presetuse') .. ' ' .. pendingSwitch.n)
     pendingSwitch = nil
   end
   if vote and ((vote.closeAt and T > vote.closeAt) or T - vote.started > VOTE_SECONDS + 15) then
@@ -257,7 +270,12 @@ local function drawVote()
     local p2 = p1 + vec2(cw, ch)
     local hovered = inside(p1, p2)
     if click and hovered and not vote.closeAt then
-      if not vote.demo then ac.sendChatMessage('/vt ' .. c.n) end
+      if not vote.demo then
+        ac.sendChatMessage('/vt ' .. c.n)
+        ac.sendChatMessage('#VT ' .. c.n)
+      else
+        vote.tally = { me = c.n }
+      end
       vote.my = c.n
       vote.hidden = true
     end
@@ -269,6 +287,12 @@ local function drawVote()
     ui.dwriteDrawText(label, 14, vec2(p1.x + 8, p1.y + imgH + 8), C_TEXT)
     if vote.my == c.n then ui.drawRect(p1, p2, C_MINE, 8, nil, 3)
     elseif hovered then ui.drawRect(p1, p2, C_HOVER, 8, nil, 2) end
+    -- Anzahl Stimmen oben rechts
+    local cnt = 0
+    for _, v in pairs(vote.tally or {}) do if v == c.n then cnt = cnt + 1 end end
+    local b1 = vec2(p2.x - 38, p1.y + 8)
+    ui.drawRectFilled(b1, b1 + vec2(30, 26), cnt > 0 and rgbm(0.85, 0.1, 0.35, 0.95) or rgbm(0, 0, 0, 0.6), 13)
+    ui.dwriteDrawText(tostring(cnt), 15, b1 + vec2(cnt >= 10 and 6 or 10, 4), C_TEXT)
   end
 end
 
@@ -331,7 +355,7 @@ local function openDiscord()
 end
 
 local function startSwitch(p)
-  pendingSwitch = { n = p.n, name = p.name, at = T + SWITCH_DELAY }
+  pendingSwitch = { n = p.n, name = p.name, cmd = p.cmd, at = T + SWITCH_DELAY }
   ac.sendChatMessage('MAP CHANGE: switching to ' .. p.name .. ' in ' .. SWITCH_DELAY .. ' seconds!')
 end
 
@@ -379,7 +403,7 @@ local function drawAdminPanel(anchor)
   y = y + 32
   if button(o + vec2(10, y), vec2(w - 20, 26), 'Map wechseln...', C_ADMIN, 13) then
     mapPicker = true
-    if #presets == 0 then refreshPresets() end
+    refreshPresets()   -- Nummern immer frisch holen
   end
   y = y + 32
   if pendingSwitch then

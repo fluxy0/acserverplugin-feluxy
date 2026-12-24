@@ -409,10 +409,72 @@ local function drawUserPanel(anchor)
   drawPlayerList(o + vec2(10, y + 18), w - 20, requestKick, 'kr', C_TEXT)
 end
 
+-- ---------- Admin: Wetter & Uhrzeit ----------
+-- Nur zur Laufzeit: /setcspweather und /settime aendern das Rennen nicht.
+-- Beim naechsten Map-Wechsel gilt wieder die gespeicherte Zeit (Golden Hour 17:30, Sommer).
+local WEATHERS = {
+  { 'Clear', 'Klar' }, { 'FewClouds', 'Leicht bewoelkt' }, { 'ScatteredClouds', 'Wolkig' },
+  { 'BrokenClouds', 'Stark bewoelkt' }, { 'Mist', 'Morgennebel' }, { 'LightDrizzle', 'Leichter Niesel' },
+}
+local TIMES = {
+  { '06:30', 'Sonnenaufgang 06:30' }, { '08:00', 'Morgen 08:00' }, { '12:00', 'Mittag 12:00' },
+  { '16:00', 'Nachmittag 16:00' }, { '17:30', 'Standard 17:30' }, { '19:30', 'Abendsonne 19:30' },
+}
+local lastWeather = nil
+
+local function setWeather(i)
+  lastWeather = i
+  ac.sendChatMessage('/setcspweather ' .. WEATHERS[i][1] .. ' 30')
+end
+
+local function changeWeather()
+  local i = math.random(#WEATHERS - 1)              -- ohne Niesel
+  if i == lastWeather then i = i % (#WEATHERS - 1) + 1 end
+  setWeather(i)
+end
+
+local function setTime(hhmm) ac.sendChatMessage('/settime ' .. hhmm) end
+
+local function shiftTime(minutes)
+  local sim = ac.getSim()
+  local m = math.max(6 * 60, math.min(20 * 60 + 30, sim.timeHours * 60 + sim.timeMinutes + minutes))
+  setTime(string.format('%02d:%02d', math.floor(m / 60), m % 60))
+end
+
+local function drawWeatherPanel(anchor)
+  local w, h = 300, 290
+  local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
+  ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
+  ui.drawRect(o, o + vec2(w, h), C_ADMIN, 8)
+  local sim = ac.getSim()
+  ui.dwriteDrawText(string.format('WETTER & ZEIT   %02d:%02d', sim.timeHours, sim.timeMinutes), 15, o + vec2(10, 8), C_ADMIN)
+  if closeX(o, w) then panel = nil return end
+
+  local y = 34
+  if button(o + vec2(10, y), vec2(w - 20, 26), 'Change Weather', C_ADMIN, 13) then changeWeather() end
+  y = y + 34
+  ui.dwriteDrawText('Wetter', 12, o + vec2(10, y), C_DIM)
+  y = y + 18
+  for i, v in ipairs(WEATHERS) do
+    local p = o + vec2(10 + ((i - 1) % 2) * 145, y + math.floor((i - 1) / 2) * 28)
+    if button(p, vec2(135, 24), v[2], C_TEXT, 12) then setWeather(i) end
+  end
+  y = y + 3 * 28 + 6
+  ui.dwriteDrawText('Uhrzeit (bis zum naechsten Map-Wechsel)', 12, o + vec2(10, y), C_DIM)
+  y = y + 18
+  for i, v in ipairs(TIMES) do
+    local p = o + vec2(10 + ((i - 1) % 2) * 145, y + math.floor((i - 1) / 2) * 28)
+    if button(p, vec2(135, 24), v[2], C_TEXT, 12) then setTime(v[1]) end
+  end
+  y = y + 3 * 28
+  if button(o + vec2(10, y), vec2(135, 24), '- 30 min', C_DIM, 12) then shiftTime(-30) end
+  if button(o + vec2(155, y), vec2(135, 24), '+ 30 min', C_DIM, 12) then shiftTime(30) end
+end
+
 local function drawAdminPanel(anchor)
   local w = 300
   local list = players()
-  local h = 150 + math.max(1, #list) * 28 + (pendingSwitch and 30 or 0)
+  local h = 182 + math.max(1, #list) * 28 + (pendingSwitch and 30 or 0)
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_ADMIN, 8)
@@ -427,6 +489,8 @@ local function drawAdminPanel(anchor)
     mapPicker = true
     refreshPresets()   -- Nummern immer frisch holen
   end
+  y = y + 32
+  if button(o + vec2(10, y), vec2(w - 20, 26), 'Wetter & Uhrzeit...', C_ADMIN, 13) then panel = 'weather' end
   y = y + 32
   if pendingSwitch then
     local left = math.max(0, math.ceil(pendingSwitch.at - T))
@@ -532,7 +596,7 @@ local function drawButtons()
     if btn.drag then
       if store then store.bx, store.by = btn.pos.x, btn.pos.y end
     elseif btn.target == 'admin' then
-      panel = panel == 'admin' and nil or 'admin'
+      panel = (panel ~= 'admin' and panel ~= 'weather') and 'admin' or nil
       if panel == 'admin' and #presets == 0 then refreshPresets() end
     else
       panel = panel == 'user' and nil or 'user'
@@ -556,7 +620,8 @@ local function drawButtons()
 
   local top = isAdmin and adminP1 or mainP1
   if panel == 'user' then drawUserPanel(top)
-  elseif panel == 'admin' and isAdmin then drawAdminPanel(top) end
+  elseif panel == 'admin' and isAdmin then drawAdminPanel(top)
+  elseif panel == 'weather' and isAdmin then drawWeatherPanel(top) end
 end
 
 function script.drawUI()

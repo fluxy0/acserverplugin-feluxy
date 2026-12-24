@@ -412,14 +412,14 @@ end
 
 -- ---------- Admin: Wetter & Uhrzeit ----------
 -- Nur zur Laufzeit: /setcspweather und /settime aendern das Rennen nicht.
--- Beim naechsten Map-Wechsel gilt wieder die gespeicherte Zeit (Golden Hour 17:30, Sommer).
+-- Beim naechsten Map-Wechsel gilt wieder die gespeicherte Zeit (17:30).
 local WEATHERS = {
   { 'Clear', 'Klar' }, { 'FewClouds', 'Leicht bewoelkt' }, { 'ScatteredClouds', 'Wolkig' },
   { 'BrokenClouds', 'Stark bewoelkt' }, { 'Mist', 'Morgennebel' }, { 'LightDrizzle', 'Leichter Niesel' },
 }
 local TIMES = {
-  { '06:30', 'Sonnenaufgang 06:30' }, { '08:00', 'Morgen 08:00' }, { '12:00', 'Mittag 12:00' },
-  { '16:00', 'Nachmittag 16:00' }, { '17:30', 'Standard 17:30' }, { '19:30', 'Abendsonne 19:30' },
+  { '07:15', 'Sonnenaufgang 07:15' }, { '08:00', 'Morgen 08:00' }, { '12:00', 'Mittag 12:00' },
+  { '16:00', 'Nachmittag 16:00' }, { '17:30', 'Standard 17:30' }, { '18:30', 'Abendsonne 18:30' },
 }
 local lastWeather = nil
 
@@ -454,7 +454,7 @@ local function setTime(hhmm)
 end
 
 local function shiftTime(minutes)
-  local m = math.max(6 * 60, math.min(20 * 60 + 30, clientMinutes() + minutes))
+  local m = math.max(7 * 60, math.min(18 * 60 + 45, clientMinutes() + minutes))
   setTime(string.format('%02d:%02d', math.floor(m / 60), m % 60))
 end
 

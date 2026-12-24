@@ -134,6 +134,7 @@ local function parseLine(line)
 
   if low:find('vote for next') or low:find('vote for the next') then
     vote = { choices = {}, started = T, hidden = true }   -- standardmaessig geschlossen
+    lastVoteSeen = T
     collecting = 5
     return true
   end
@@ -141,6 +142,9 @@ local function parseLine(line)
 end
 
 local lastStart, lastRequest, lastKickReq = -100, -100, -100
+local lastHelp, lastReport = -100, -100
+local VOTE_INTERVAL = 30 * 60    -- wie "Interval Minutes" im Panel
+local lastVoteSeen = nil
 
 local startCheck = nil
 local function startVote()
@@ -172,6 +176,56 @@ local function requestKick(p)
   end
   lastKickReq = T
   ac.sendChatMessage('KICK REQUEST: ' .. p.name .. ' - admins please check')
+end
+
+local function cooldown(last, title)
+  if T - last < 60 then
+    ac.setMessage(title, 'Bitte ' .. math.ceil(60 - (T - last)) .. ' s warten')
+    return true
+  end
+  return false
+end
+
+local function callAdmin()
+  if cooldown(lastHelp, 'Admin rufen') then return end
+  lastHelp = T
+  send('ADMIN REQUEST: ' .. (ac.getDriverName(0) or 'a player') .. ' needs an admin')
+  ac.setMessage('Admin rufen', 'Nachricht wurde gesendet')
+end
+
+local function reportPlayer(p)
+  if cooldown(lastReport, 'Spieler melden') then return end
+  lastReport = T
+  send('REPORT: ' .. p.name .. ' - admins please check')
+  ac.setMessage('Spieler melden', p.name .. ' wurde gemeldet')
+end
+
+local function toPits()
+  local ok, res = pcall(function() return ac.tryToTeleportToPits() end)
+  if not ok or res == false then
+    ac.setMessage('Box', 'Teleport zur Box gerade nicht moeglich - nutze ESC > Zurueck zur Box')
+  end
+end
+
+local function canTeleport()
+  local ok, res = pcall(function() return physics.allowed() end)
+  return ok and res == true
+end
+
+local function teleportTo(p)
+  if not canTeleport() then
+    ac.setMessage('Teleport', 'Der Server erlaubt keinen Teleport zu Spielern')
+    return
+  end
+  local me, car = ac.getCar(0), ac.getCar(p.idx)
+  if not me or not car or not car.isConnected then return end
+  if me.speedKmh > 30 then ac.setMessage('Teleport', 'Bitte erst langsamer als 30 km/h fahren') return end
+  local pos = car.position - car.look * 8      -- 8 m hinter dem Spieler
+  local ok, err = pcall(function() physics.setCarPosition(0, pos, -car.look) end)
+  if not ok then
+    ac.warn('[VoteUI] teleport: ' .. tostring(err))
+    ac.setMessage('Teleport', 'Teleport fehlgeschlagen')
+  end
 end
 
 -- Vote-Zaehler ueber CSP Online-Events (unsichtbar, kein Chat)
@@ -217,7 +271,12 @@ local function onChat(message, senderCarIndex, senderSessionID)
   if an then announce = { name = an, at = T + tonumber(secs) } return false end
   if msg:find('^MAP CHANGE cancelled') then announce = nil return false end
   if msg == 'MAP VOTE cancelled.' then vote, prevVote = nil, nil collecting = 0 return false end
-  if senderCarIndex ~= nil and senderCarIndex >= 0 then return false end   -- nur Server-Nachrichten auswerten
+  if senderCarIndex ~= nil and senderCarIndex >= 0 then   -- nur Server-Nachrichten auswerten
+    if isAdmin and (msg:find('^ADMIN REQUEST:') or msg:find('^REPORT:') or msg:find('^KICK REQUEST:')) then
+      ac.setMessage('Admin', msg)
+    end
+    return false
+  end
   local hide = false
   for line in msg:gmatch('[^\r\n]+') do
     if parseLine(line) then hide = true end
@@ -366,22 +425,45 @@ local function confirmed(key)
 end
 local function isPending(key) return confirm and confirm.key == key and T - confirm.t < 4 end
 
-local function drawPlayerList(o, w, onPick, keyPrefix, color)
+local PER_PAGE = 6
+local page = { user = 1, admin = 1 }
+
+-- Spielerliste: Name, darunter eine Reihe Knoepfe. actions = { {label, fn, confirm, color} }
+local function listHeight()
+  local n = #players()
+  if n == 0 then return 24 end
+  return math.min(n, PER_PAGE) * 46 + (n > PER_PAGE and 28 or 0)
+end
+
+local function drawPlayerList(o, w, which, actions)
   local list = players()
   if #list == 0 then
     ui.dwriteDrawText('Keine anderen Spieler online', 13, o, C_DIM)
-    return 24
+    return
   end
+  local pages = math.ceil(#list / PER_PAGE)
+  page[which] = math.max(1, math.min(page[which], pages))
   local y = 0
-  for _, p in ipairs(list) do
-    local key = keyPrefix .. p.sid
-    local label = isPending(key) and ('Nochmal klicken: ' .. p.name) or p.name
-    if button(o + vec2(0, y), vec2(w, 24), label, isPending(key) and C_WARN or color, 13) then
-      if confirmed(key) then onPick(p) end
+  local bw = math.floor((w - (#actions - 1) * 4) / #actions)
+  for i = (page[which] - 1) * PER_PAGE + 1, math.min(#list, page[which] * PER_PAGE) do
+    local p = list[i]
+    ui.dwriteDrawText(p.name, 12, o + vec2(2, y), C_TEXT)
+    for j, act in ipairs(actions) do
+      local key = which .. j .. ':' .. p.sid
+      local pending = isPending(key)
+      local label = type(act[1]) == 'function' and act[1](p) or act[1]
+      if button(o + vec2((j - 1) * (bw + 4), y + 17), vec2(bw, 22), pending and 'Sicher?' or label,
+          pending and C_WARN or act[4], 11) then
+        if not act[3] or confirmed(key) then act[2](p) end
+      end
     end
-    y = y + 28
+    y = y + 46
   end
-  return y
+  if pages > 1 then
+    if button(o + vec2(0, y), vec2(60, 22), '<', C_DIM, 12) then page[which] = page[which] - 1 end
+    ui.dwriteDrawText(page[which] .. ' / ' .. pages, 12, o + vec2(w / 2 - 12, y + 4), C_DIM)
+    if button(o + vec2(w - 60, y), vec2(60, 22), '>', C_DIM, 12) then page[which] = page[which] + 1 end
+  end
 end
 
 local DISCORD = 'https://discord.gg/KEJ57qJq4'
@@ -423,27 +505,98 @@ local function cancelSwitch()
   ac.sendChatMessage('MAP CHANGE cancelled.')
 end
 
+local WEATHER_NAMES = {
+  [3] = 'Leichter Niesel', [15] = 'Klar', [16] = 'Leicht bewoelkt', [17] = 'Wolkig',
+  [18] = 'Stark bewoelkt', [19] = 'Bedeckt', [20] = 'Nebel', [21] = 'Morgennebel',
+}
+
+local function weatherName()
+  local ok, t = pcall(function() return ac.getSim().weatherType end)
+  return ok and WEATHER_NAMES[tonumber(t)] or '-'
+end
+
+local function mapName()
+  local ok, n = pcall(function() return ac.getTrackName() end)
+  return ok and n or '-'
+end
+
+-- Der Client kennt den Server-Timer nicht: geschaetzt ab dem letzten Vote,
+-- vorher ab Sessionstart (erster Vote nach Intervall minus Vote-Dauer).
+local function nextVoteText()
+  if voteOpen() then return 'laeuft gerade' end
+  local left = nil
+  if lastVoteSeen then
+    left = VOTE_INTERVAL - (T - lastVoteSeen)
+  else
+    local ok, ms = pcall(function() return ac.getSim().currentSessionTime end)
+    if ok and ms and ms >= 0 then left = VOTE_INTERVAL - VOTE_SECONDS - ms / 1000 end
+  end
+  if not left or left <= 0 then return '-' end
+  return string.format('ca. %d:%02d', math.floor(left / 60), math.floor(left % 60))
+end
+
+-- ---------- Willkommen & Regeln ----------
+local welcomeOpen = true
+local RULES = {
+  "Dont throw random 360s",
+  "Dont worry about hitting as long as you dont run into people",
+  "Give space in Transitions",
+  "Dont sit in the middle of the Track",
+}
+local WW, WH = 520, 300
+local function welcomePos()
+  local sim = ac.getSim()
+  return vec2(math.floor((sim.windowWidth - WW) / 2), math.floor(sim.windowHeight * 0.28))
+end
+
+local function drawWelcome()
+  local o = welcomePos()
+  ui.drawRectFilled(o, o + vec2(WW, WH), C_BG, 10)
+  ui.drawRect(o, o + vec2(WW, WH), C_HOVER, 10, nil, 2)
+  ui.dwriteDrawText('WELCOME TO ENJOY DRIFT CLUB', 20, o + vec2(20, 16), C_TEXT)
+  if closeX(o, WW) then welcomeOpen = false return end
+  ui.dwriteDrawText('RULES', 14, o + vec2(20, 58), C_HOVER)
+  for i, r in ipairs(RULES) do
+    ui.dwriteDrawText('- ' .. r, 14, o + vec2(20, 58 + i * 24), C_TEXT)
+  end
+  ui.dwriteDrawText('Custom Cars in Discord, Server has no Checksum', 14, o + vec2(20, 190), C_ADMIN)
+  ui.dwriteDrawText('discord.gg/KEJ57qJq4', 13, o + vec2(20, 214), C_DIM)
+  local dLabel = (T - discordCopiedAt < 5) and 'Link kopiert! (Strg+V)' or 'Discord beitreten'
+  if button(o + vec2(20, 248), vec2(230, 32), dLabel, rgbm(0.55, 0.6, 1, 1), 14) then openDiscord() end
+  if button(o + vec2(270, 248), vec2(230, 32), 'OK, los gehts', C_MINE, 14) then welcomeOpen = false end
+end
+
 local function drawUserPanel(anchor)
-  local w = 240
-  local list = players()
-  local h = 190 + math.max(1, #list) * 28
+  local w = 270
+  local h = 254 + listHeight()
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_LINE, 8)
   ui.dwriteDrawText('MENU', 15, o + vec2(10, 8), C_TEXT)
   if closeX(o, w) then panel = nil return end
 
-  local y = 34
-  ui.dwriteDrawText('Map-Vote', 12, o + vec2(10, y), C_DIM)
-  if button(o + vec2(10, y + 16), vec2(w - 20, 26), 'Vote Request senden', C_TEXT, 13) then requestVote() end
-  y = y + 50
-  ui.dwriteDrawText('Discord', 12, o + vec2(10, y), C_DIM)
-  local dLabel = (T - discordCopiedAt < 5) and 'Link kopiert! (Strg+V)' or 'Discord beitreten'
-  if button(o + vec2(10, y + 16), vec2(w - 20, 26), dLabel, rgbm(0.55, 0.6, 1, 1), 13) then openDiscord() end
-  ui.dwriteDrawText('discord.gg/KEJ57qJq4', 11, o + vec2(12, y + 44), C_DIM)
-  y = y + 66
-  ui.dwriteDrawText('Kick Request (2x klicken):', 12, o + vec2(10, y), C_DIM)
-  drawPlayerList(o + vec2(10, y + 18), w - 20, requestKick, 'kr', C_TEXT)
+  ui.dwriteDrawText('Map: ' .. mapName(), 12, o + vec2(10, 34), C_TEXT)
+  ui.dwriteDrawText('Wetter: ' .. weatherName(), 12, o + vec2(10, 52), C_DIM)
+  ui.dwriteDrawText('Naechster Vote: ' .. nextVoteText(), 12, o + vec2(10, 70), C_DIM)
+
+  local y = 94
+  local half = math.floor((w - 26) / 2)
+  if button(o + vec2(10, y), vec2(half, 26), 'Zur Box', C_MINE, 13) then toPits() end
+  if button(o + vec2(16 + half, y), vec2(half, 26), 'Admin rufen', C_ADMIN, 13) then callAdmin() end
+  y = y + 32
+  if button(o + vec2(10, y), vec2(w - 20, 26), 'Vote Request senden', C_TEXT, 13) then requestVote() end
+  y = y + 32
+  if button(o + vec2(10, y), vec2(half, 26), 'Regeln', C_TEXT, 13) then welcomeOpen = true panel = nil end
+  local dLabel = (T - discordCopiedAt < 5) and 'Kopiert!' or 'Discord'
+  if button(o + vec2(16 + half, y), vec2(half, 26), dLabel, rgbm(0.55, 0.6, 1, 1), 13) then openDiscord() end
+  y = y + 36
+  ui.dwriteDrawText('Spieler (Taste M oeffnet das Menu)', 11, o + vec2(10, y), C_DIM)
+  local tpColor = canTeleport() and C_TEXT or C_DIM
+  drawPlayerList(o + vec2(10, y + 20), w - 20, 'user', {
+    { 'Teleport', teleportTo, false, tpColor },
+    { 'Melden', reportPlayer, true, C_TEXT },
+    { 'Kick Req.', requestKick, true, C_TEXT },
+  })
 end
 
 -- ---------- Admin: Wetter & Uhrzeit ----------
@@ -533,10 +686,18 @@ local function drawWeatherPanel(anchor)
   if button(o + vec2(155, y), vec2(135, 24), '+ 30 min', C_DIM, 12) then shiftTime(30) end
 end
 
+-- Ansagen an alle. Keine Woerter wie "cancel"/"won" verwenden, die die Vote-Anzeige auswertet.
+local SAYINGS = {
+  { 'Nicht rammen', 'Please dont run into people!' },
+  { 'Abstand halten', 'Give space in transitions!' },
+  { 'Strecke frei', 'Dont sit in the middle of the track!' },
+  { 'Neustart 5 min', 'Server restart in 5 minutes!' },
+}
+local lights = {}
+
 local function drawAdminPanel(anchor)
   local w = 300
-  local list = players()
-  local h = 182 + math.max(1, #list) * 28 + (pendingSwitch and 30 or 0)
+  local h = 254 + listHeight() + (pendingSwitch and 30 or 0)
   local o = vec2(anchor.x, math.max(10, anchor.y - h - 6))
   ui.drawRectFilled(o, o + vec2(w, h), C_BG, 8)
   ui.drawRect(o, o + vec2(w, h), C_ADMIN, 8)
@@ -562,9 +723,23 @@ local function drawAdminPanel(anchor)
     if button(o + vec2(10, y), vec2(w - 20, 24), 'CANCEL Wechsel (' .. left .. ' s)', C_WARN, 12) then cancelSwitch() end
     y = y + 30
   end
-  y = y + 4
-  ui.dwriteDrawText('Spieler kicken (2x klicken):', 12, o + vec2(10, y), C_DIM)
-  drawPlayerList(o + vec2(10, y + 20), w - 20, function(p) send('/kick ' .. p.kickArg) end, 'ak', C_WARN)
+  ui.dwriteDrawText('Ansage an alle:', 12, o + vec2(10, y + 2), C_DIM)
+  y = y + 20
+  for i, v in ipairs(SAYINGS) do
+    local p = o + vec2(10 + ((i - 1) % 2) * 145, y + math.floor((i - 1) / 2) * 28)
+    if button(p, vec2(135, 24), v[1], C_TEXT, 12) then send('/say ' .. v[2]) end
+  end
+  y = y + 2 * 28 + 4
+  ui.dwriteDrawText('Spieler:', 12, o + vec2(10, y), C_DIM)
+  drawPlayerList(o + vec2(10, y + 20), w - 20, 'admin', {
+    { 'Zur Box', function(p) send('/pit ' .. p.kickArg) end, false, C_TEXT },
+    { function(p) return lights[p.sid] and 'Licht aus' or 'Licht an' end, function(p)
+        lights[p.sid] = not lights[p.sid]
+        send('/forcelights ' .. (lights[p.sid] and 'on ' or 'off ') .. p.kickArg)
+      end, false, C_TEXT },
+    { 'Kick', function(p) send('/kick ' .. p.kickArg) end, true, C_WARN },
+    { 'Ban', function(p) send('/ban ' .. p.kickArg) end, true, C_WARN },
+  })
 end
 
 -- Admin: Map-Auswahl mit Vorschaubildern (wie beim Vote)
@@ -632,6 +807,14 @@ pcall(function() store = ac.storage({ bx = -1, by = -1 }) end)
 local btn = { pos = nil, drag = false, grab = vec2(), downAt = nil, target = nil }
 local BW, BH = 104, 24
 
+local menuKey = nil
+pcall(function() menuKey = ac.ControlButton('enjoy.voteui/Menu', { keyboard = { key = ui.KeyIndex.M } }) end)
+local function checkHotkey()
+  if not menuKey then return end
+  local ok, hit = pcall(function() return menuKey:pressed() and not ac.getUI().wantCaptureKeyboard end)
+  if ok and hit then panel = panel == 'user' and nil or 'user' end
+end
+
 local function drawButtons()
   local sim = ac.getSim()
   if not btn.pos then
@@ -696,11 +879,22 @@ function script.drawUI()
   wasDown = down
 
   local ok, err = pcall(function()
+    checkHotkey()
+    -- Klicks im Willkommensfenster nicht an Elemente dahinter durchreichen
+    local welcomeClick = false
+    if welcomeOpen and click then
+      local o = welcomePos()
+      if inside(o, o + vec2(WW, WH)) then welcomeClick, click = true, false end
+    end
     drawButtons()
     if announce and announce.at - T > -3 then drawAnnounce() end
     if mapPicker and isAdmin then drawMapPicker() end
     if voteOpen() and not mapPicker then
       if vote.hidden then drawMini() else drawVote() end
+    end
+    if welcomeOpen then
+      click = welcomeClick
+      drawWelcome()
     end
   end)
   if not ok and err ~= lastErr then

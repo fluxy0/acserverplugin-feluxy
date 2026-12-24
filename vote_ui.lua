@@ -206,6 +206,7 @@ end)
 
 function script.update(dt)
   T = T + dt
+  if updateTimeFixRef then updateTimeFixRef() end
   if collecting > 0 then collecting = collecting - dt end
   if presetWait > 0 then presetWait = presetWait - dt end
   if announce and T > announce.at + 30 then announce = nil end
@@ -433,13 +434,38 @@ local function changeWeather()
   setWeather(i)
 end
 
-local function setTime(hhmm) ac.sendChatMessage('/settime ' .. hhmm) end
+-- /settime meint Serverzeit, die je nach Strecke von der Uhr im Spiel abweicht.
+-- Deshalb: senden, kurz warten, Abweichung an der eigenen Uhr messen, einmal korrigieren.
+local timeFix = nil                               -- { want=Minuten, at=T }
+local function sendMinutes(m)
+  m = math.floor(m) % 1440
+  ac.sendChatMessage(string.format('/settime %02d:%02d', math.floor(m / 60), m % 60))
+end
+local function clientMinutes()
+  local sim = ac.getSim()
+  return sim.timeHours * 60 + sim.timeMinutes
+end
+
+local function setTime(hhmm)
+  local h, m = hhmm:match('(%d+):(%d+)')
+  local want = tonumber(h) * 60 + tonumber(m)
+  timeFix = { want = want, at = T + 4 }
+  sendMinutes(want)
+end
 
 local function shiftTime(minutes)
-  local sim = ac.getSim()
-  local m = math.max(6 * 60, math.min(20 * 60 + 30, sim.timeHours * 60 + sim.timeMinutes + minutes))
+  local m = math.max(6 * 60, math.min(20 * 60 + 30, clientMinutes() + minutes))
   setTime(string.format('%02d:%02d', math.floor(m / 60), m % 60))
 end
+
+local function updateTimeFix()
+  if not timeFix or T < timeFix.at then return end
+  local off = (clientMinutes() - timeFix.want + 720) % 1440 - 720
+  if math.abs(off) > 3 then sendMinutes(timeFix.want - off) end
+  timeFix = nil
+end
+
+updateTimeFixRef = updateTimeFix
 
 local function drawWeatherPanel(anchor)
   local w, h = 300, 290

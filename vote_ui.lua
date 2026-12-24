@@ -51,6 +51,26 @@ local function players()
   return list
 end
 
+-- ---------- Befehle senden ----------
+-- ac.sendChatMessage gibt false zurueck, wenn zu schnell gesendet wird. Dann kurz warten und erneut senden.
+local queue, lastTry = {}, -100
+local function send(msg)
+  if #queue == 0 and ac.sendChatMessage(msg) ~= false then return end
+  queue[#queue + 1] = { msg = msg, at = T }
+  lastTry = T
+end
+local function updateQueue()
+  local q = queue[1]
+  if not q or T - lastTry < 0.6 then return end
+  lastTry = T
+  if ac.sendChatMessage(q.msg) ~= false then
+    table.remove(queue, 1)
+  elseif T - q.at > 10 then
+    table.remove(queue, 1)
+    ac.setMessage('Admin', 'Befehl konnte nicht gesendet werden: ' .. q.msg)
+  end
+end
+
 -- ---------- Admin: Presetliste ----------
 local presets = {}               -- { {n=, name=} }
 local announce = nil             -- { name=, at= } fuer alle Spieler sichtbar
@@ -60,7 +80,7 @@ local presetWait = 0             -- Sekunden, in denen Antworten auf /presetlist
 local function refreshPresets()
   presets = {}
   presetWait = 4
-  ac.sendChatMessage('/presetlist')
+  send('/presetlist')
 end
 
 -- ---------- Chat auswerten ----------
@@ -97,13 +117,11 @@ local function parseLine(line)
   end
   if n and vote then addChoice(n, name) collecting = 5 return true end
 
+  -- Server kennt keinen Vote: Anzeige komplett verwerfen
+  if low:find('no ongoing') then vote, prevVote = nil, nil collecting = 0 return false end
+  -- nie einen alten Vote wiederherstellen, nur einen noch offenen wieder einblenden
   if low:find('already ongoing') then
-    local v = vote or prevVote
-    if v and not v.demo and #v.choices > 0 then
-      vote = v
-      vote.closeAt = nil
-      if T - vote.started > VOTE_SECONDS then vote.started = T - VOTE_SECONDS + 30 end
-    end
+    if vote then vote.hidden = false end
     return false
   end
 
@@ -124,10 +142,18 @@ end
 
 local lastStart, lastRequest, lastKickReq = -100, -100, -100
 
+local startCheck = nil
 local function startVote()
-  if T - lastStart < 10 then return end
+  if vote and not vote.closeAt and not vote.demo and T - vote.started < VOTE_SECONDS then
+    vote.hidden = false
+    ac.setMessage('Map-Vote', 'Es laeuft bereits ein Vote')
+    return
+  end
+  if T - lastStart < 3 then return end
   lastStart = T
-  ac.sendChatMessage('/presetstartvote')
+  startCheck = T + 6
+  ac.setMessage('Map-Vote', 'Vote wird gestartet...')
+  send('/presetstartvote')
 end
 
 local function requestVote()
@@ -190,6 +216,7 @@ local function onChat(message, senderCarIndex, senderSessionID)
   local an, secs = msg:match('^MAP CHANGE: switching to (.+) in (%d+) seconds!')
   if an then announce = { name = an, at = T + tonumber(secs) } return false end
   if msg:find('^MAP CHANGE cancelled') then announce = nil return false end
+  if msg == 'MAP VOTE cancelled.' then vote, prevVote = nil, nil collecting = 0 return false end
   if senderCarIndex ~= nil and senderCarIndex >= 0 then return false end   -- nur Server-Nachrichten auswerten
   local hide = false
   for line in msg:gmatch('[^\r\n]+') do
@@ -207,6 +234,15 @@ end)
 function script.update(dt)
   T = T + dt
   if updateTimeFixRef then updateTimeFixRef() end
+  updateQueue()
+  if startCheck then
+    if vote and vote.started >= lastStart then
+      startCheck = nil
+    elseif T > startCheck then
+      startCheck = nil
+      ac.setMessage('Map-Vote', 'Kein Vote gestartet. Haengt das Vote-Plugin, hilft ein Server-Neustart.')
+    end
+  end
   if collecting > 0 then collecting = collecting - dt end
   if presetWait > 0 then presetWait = presetWait - dt end
   if announce and T > announce.at + 30 then announce = nil end
@@ -509,7 +545,10 @@ local function drawAdminPanel(anchor)
 
   local y = 34
   if button(o + vec2(10, y), vec2(135, 24), 'Vote starten', C_TEXT, 12) then startVote() end
-  if button(o + vec2(155, y), vec2(135, 24), 'Vote abbrechen', C_TEXT, 12) then ac.sendChatMessage('/presetcancelvote') end
+  if button(o + vec2(155, y), vec2(135, 24), 'Vote abbrechen', C_TEXT, 12) then send('/presetcancelvote')
+    send('MAP VOTE cancelled.')   -- schliesst die Anzeige bei allen
+    vote, prevVote, collecting, startCheck, lastStart = nil, nil, 0, nil, -100
+  end
   y = y + 32
   if button(o + vec2(10, y), vec2(w - 20, 26), 'Map wechseln...', C_ADMIN, 13) then
     mapPicker = true
@@ -525,7 +564,7 @@ local function drawAdminPanel(anchor)
   end
   y = y + 4
   ui.dwriteDrawText('Spieler kicken (2x klicken):', 12, o + vec2(10, y), C_DIM)
-  drawPlayerList(o + vec2(10, y + 20), w - 20, function(p) ac.sendChatMessage('/kick ' .. p.kickArg) end, 'ak', C_WARN)
+  drawPlayerList(o + vec2(10, y + 20), w - 20, function(p) send('/kick ' .. p.kickArg) end, 'ak', C_WARN)
 end
 
 -- Admin: Map-Auswahl mit Vorschaubildern (wie beim Vote)

@@ -481,7 +481,7 @@ local function drawPlayerList(o, w, which, actions)
   end
 end
 
-local DISCORD = 'https://discord.gg/KEJ57qJq4'
+local DISCORD = 'https://discord.gg/kZxUpdwwDR'
 local mapPicker = false
 
 local function closeX(o, w)
@@ -579,7 +579,7 @@ local function drawWelcome()
     ui.dwriteDrawText('- ' .. r, 14, o + vec2(20, 108 + i * 24), C_TEXT)
   end
   ui.dwriteDrawText('Custom Cars in Discord, Server has no Checksum', 14, o + vec2(20, 306), C_ADMIN)
-  ui.dwriteDrawText('discord.gg/KEJ57qJq4', 13, o + vec2(20, 330), C_DIM)
+  ui.dwriteDrawText('discord.gg/kZxUpdwwDR', 13, o + vec2(20, 330), C_DIM)
   local dLabel = (T - discordCopiedAt < 5) and 'Link copied! (Ctrl+V)' or 'Join Discord'
   if button(o + vec2(20, 358), vec2(290, 34), dLabel, rgbm(0.55, 0.6, 1, 1), 14) then openDiscord() end
   if button(o + vec2(330, 358), vec2(290, 34), 'Understood, Drive', C_MINE, 14) then welcomeOpen = false end
